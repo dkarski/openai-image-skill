@@ -5,11 +5,12 @@
 [![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
 [![platform](https://img.shields.io/badge/platform-Claude%20Code-blueviolet)](https://claude.ai/code)
 
-A [Claude Code](https://claude.ai/code) skill that lets you generate images via OpenAI's image API directly from your Claude conversations.
+A [Claude Code](https://claude.ai/code) skill that lets you generate images via OpenAI's image API or the optional Atlas Cloud provider directly from your Claude conversations.
 
 ## Why this skill
 
 - **All OpenAI image models** — DALL-E 2/3, `gpt-image-1`, `gpt-image-1.5`, auto-detects new models daily
+- **Optional Atlas Cloud provider** — use Atlas text-to-image models without changing the OpenAI default
 - **Quality control** — `--quality=low|standard|hd` to balance cost vs. quality
 - **Multiple variants** — `--count=N` to generate several options at once
 - **Any language** — triggers on image requests in any language
@@ -19,7 +20,7 @@ A [Claude Code](https://claude.ai/code) skill that lets you generate images via 
 
 - [Claude Code](https://claude.ai/code) CLI
 - Node.js 18+
-- OpenAI API key with image generation access
+- An OpenAI API key with image generation access, or an Atlas Cloud API key when using `--provider=atlas`
 
 ## Installation
 
@@ -48,6 +49,12 @@ export OPENAI_API_KEY=sk-...
 # Add to ~/.zshrc to persist
 ```
 
+For Atlas Cloud instead:
+
+```bash
+export ATLASCLOUD_API_KEY=your-api-key
+```
+
 > **Getting an API key:** Go to [platform.openai.com/api-keys](https://platform.openai.com/api-keys) → Create new secret key.
 > Image generation is a paid feature — charges apply per image based on model and size.
 > See [OpenAI pricing](https://openai.com/api/pricing/) for current rates.
@@ -69,6 +76,9 @@ node ~/.claude/skills/openai-image-skill/openai-image-skill.mjs "a cat on the mo
 
 # With options
 node ~/.claude/skills/openai-image-skill/openai-image-skill.mjs "photo" --model=gpt-image-1 --quality=hd --size=1792x1024
+
+# Atlas Cloud (OpenAI remains the default provider)
+node ~/.claude/skills/openai-image-skill/openai-image-skill.mjs "photo" --provider=atlas --model=black-forest-labs/flux-schnell
 
 # Multiple variants
 node ~/.claude/skills/openai-image-skill/openai-image-skill.mjs "logo concept" --count=3
@@ -92,6 +102,7 @@ node ~/.claude/skills/openai-image-skill/openai-image-skill.mjs --version
 
 | Flag | Description | Example |
 |------|-------------|---------|
+| `--provider` | API provider (`openai` default, or `atlas`) | `--provider=atlas` |
 | `--model` | Model to use | `--model=gpt-image-1` |
 | `--quality` | Image quality | `--quality=low` / `standard` / `hd` |
 | `--size` | Image dimensions | `--size=1792x1024` |

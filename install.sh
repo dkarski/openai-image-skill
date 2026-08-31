@@ -85,11 +85,14 @@ echo "  ✓ Config saved (~/.config/dalle/config.json)"
 
 # ── API key check ─────────────────────────────────────────────────────────────
 echo ""
-if [ -z "$OPENAI_API_KEY" ]; then
-  echo "  ⚠  OPENAI_API_KEY is not set. Add to ~/.zshrc or ~/.bashrc:"
+if [ -z "$OPENAI_API_KEY" ] && [ -z "$ATLASCLOUD_API_KEY" ]; then
+  echo "  ⚠  No provider API key is set. Add one to ~/.zshrc or ~/.bashrc:"
   echo "     export OPENAI_API_KEY=sk-..."
-else
+  echo "     export ATLASCLOUD_API_KEY=..."
+elif [ -n "$OPENAI_API_KEY" ]; then
   echo "  ✓ OPENAI_API_KEY is set"
+else
+  echo "  ✓ ATLASCLOUD_API_KEY is set"
 fi
 
 echo ""
