@@ -4,11 +4,14 @@ import { createInterface } from 'readline';
 import { request as httpsRequest, get as httpsGet } from 'https';
 import { homedir } from 'os';
 import { join, resolve, dirname } from 'path';
+import { pathToFileURL } from 'url';
 
 const VERSION = '0.4.0';
 const RELEASES_API = 'https://api.github.com/repos/dkarski/openai-image-skill/releases/latest';
 const REPO_RAW = 'https://raw.githubusercontent.com/dkarski/openai-image-skill/main';
 const SCRIPT_FILENAME = 'openai-image-skill.mjs';
+const ATLAS_API_BASE = 'https://api.atlascloud.ai/api/v1';
+const ATLAS_DEFAULT_MODEL = 'black-forest-labs/flux-schnell';
 
 const CONFIG_PATH = join(homedir(), '.config', 'dalle', 'config.json');
 const DEFAULT_CONFIG = {
@@ -34,11 +37,12 @@ function writeConfig(obj) {
 
 // ── API ─────────────────────────────────────────────────────────────────────
 
-function checkApiKey() {
-  if (!process.env.OPENAI_API_KEY) {
+function checkApiKey(provider = 'openai') {
+  const envName = provider === 'atlas' ? 'ATLASCLOUD_API_KEY' : 'OPENAI_API_KEY';
+  if (!process.env[envName]) {
     console.error(
-      'Error: OPENAI_API_KEY is not set.\n' +
-      'Fix: export OPENAI_API_KEY=sk-...  (add to ~/.zshrc to persist)'
+      `Error: ${envName} is not set.\n` +
+      `Fix: export ${envName}=...  (add to ~/.zshrc to persist)`
     );
     process.exit(1);
   }
@@ -75,6 +79,96 @@ function apiRequest(method, path, body) {
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+function atlasApiRequest(method, pathOrUrl, body) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(pathOrUrl, `${ATLAS_API_BASE}/`);
+    const payload = body ? JSON.stringify(body) : null;
+    const options = {
+      hostname: target.hostname,
+      path: target.pathname + target.search,
+      method,
+      headers: {
+        Authorization: `Bearer ${process.env.ATLASCLOUD_API_KEY}`,
+        'Content-Type': 'application/json',
+        'User-Agent': `openai-image-skill/${VERSION}`,
+        ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}),
+      },
+    };
+    const req = httpsRequest(options, (res) => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString();
+        let data;
+        try { data = JSON.parse(text); } catch { data = {}; }
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve(data);
+        } else {
+          reject(new Error(`HTTP ${res.statusCode}: ${data?.message ?? text}`));
+        }
+      });
+    });
+    req.on('error', err => reject(new Error(`Network error: ${err.message}`)));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function atlasData(payload) {
+  return payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+}
+
+function atlasOutputs(payload) {
+  const data = atlasData(payload) ?? {};
+  const outputs = data.outputs ?? data.output ?? [];
+  if (typeof outputs === 'string') return [outputs];
+  return Array.isArray(outputs) ? outputs.filter(item => typeof item === 'string') : [];
+}
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function atlasGenerate(prompt, model, size, requestFn = atlasApiRequest, wait = delay) {
+  // A generation submission is billable and is deliberately never retried.
+  const submitted = await requestFn('POST', `${ATLAS_API_BASE}/model/generateImage`, {
+    model,
+    prompt,
+    size: size.replace('x', '*'),
+    num_images: 1,
+    enable_sync_mode: false,
+  });
+
+  const immediate = atlasOutputs(submitted);
+  if (immediate.length > 0) return immediate[0];
+
+  const data = atlasData(submitted) ?? {};
+  const predictionId = data.id ?? data.request_id;
+  if (!predictionId) throw new Error('Atlas Cloud response did not include a prediction ID');
+
+  const resultUrl = data.urls?.result ?? `${ATLAS_API_BASE}/model/result/${predictionId}`;
+  const maxPolls = 100;
+  for (let attempt = 0; attempt < maxPolls; attempt++) {
+    let result;
+    try {
+      result = await requestFn('GET', resultUrl);
+    } catch (err) {
+      const transient = /Network error|HTTP 5\d\d/.test(err.message);
+      if (!transient || attempt === maxPolls - 1) throw err;
+      await wait(Math.min(3000 * (2 ** Math.min(attempt, 3)), 15000));
+      continue;
+    }
+
+    const outputs = atlasOutputs(result);
+    if (outputs.length > 0) return outputs[0];
+
+    const status = String(atlasData(result)?.status ?? '').toLowerCase();
+    if (['failed', 'canceled', 'cancelled'].includes(status)) {
+      throw new Error(`Atlas Cloud prediction ${predictionId} ${status}`);
+    }
+    if (attempt < maxPolls - 1) await wait(3000);
+  }
+  throw new Error(`Atlas Cloud prediction ${predictionId} did not finish after ${maxPolls} polls`);
 }
 
 function downloadToBuffer(url) {
@@ -230,34 +324,45 @@ function resolveQuality(model, userQuality) {
 }
 
 async function cmdGenerate(prompt, opts, config) {
-  config = await runDailyCheck(config);
+  const provider = opts.provider ?? 'openai';
+  if (!['openai', 'atlas'].includes(provider)) {
+    throw new Error(`Unsupported provider: ${provider}. Use openai or atlas.`);
+  }
+  if (provider === 'openai') config = await runDailyCheck(config);
 
-  const model = opts.model ?? config.defaultModel;
+  const model = opts.model ?? (provider === 'atlas' ? ATLAS_DEFAULT_MODEL : config.defaultModel);
   const size = opts.size ?? '1024x1024';
   const count = Math.max(1, Math.min(parseInt(opts.count, 10) || 1, 4));
   const quality = resolveQuality(model, opts.quality);
   const isGptImage = model.startsWith('gpt-image');
 
-  const qualityLabel = opts.quality ? `, quality=${opts.quality}` : '';
-  console.log(`Generating with ${model} (${size}${qualityLabel})…`);
+  const qualityLabel = provider === 'openai' && opts.quality ? `, quality=${opts.quality}` : '';
+  console.log(`Generating with ${provider}/${model} (${size}${qualityLabel})…`);
 
   for (let i = 0; i < count; i++) {
     const suffix = count > 1 ? `_${i + 1}` : '';
-    const outputPath = opts.output
+    let outputPath = opts.output
       ? resolve(count > 1 ? opts.output.replace(/\.png$/i, `${suffix}.png`) : opts.output)
       : resolve(defaultFilename(suffix));
 
-    const body = { model, prompt, n: 1, size };
-    if (!isGptImage) body.response_format = 'url';
-    if (quality) body.quality = quality;
-
-    const result = await apiRequest('POST', '/v1/images/generations', body);
-
     let buffer;
-    if (result.data[0].b64_json) {
-      buffer = Buffer.from(result.data[0].b64_json, 'base64');
+    if (provider === 'atlas') {
+      const imageUrl = await atlasGenerate(prompt, model, size);
+      buffer = await downloadToBuffer(imageUrl);
+      if (!opts.output) {
+        const extension = new URL(imageUrl).pathname.match(/\.(png|jpe?g|webp|gif)$/i)?.[1];
+        if (extension) outputPath = outputPath.replace(/\.png$/i, `.${extension.toLowerCase()}`);
+      }
     } else {
-      buffer = await downloadToBuffer(result.data[0].url);
+      const body = { model, prompt, n: 1, size };
+      if (!isGptImage) body.response_format = 'url';
+      if (quality) body.quality = quality;
+      const result = await apiRequest('POST', '/v1/images/generations', body);
+      if (result.data[0].b64_json) {
+        buffer = Buffer.from(result.data[0].b64_json, 'base64');
+      } else {
+        buffer = await downloadToBuffer(result.data[0].url);
+      }
     }
 
     mkdirSync(dirname(outputPath), { recursive: true });
@@ -266,6 +371,7 @@ async function cmdGenerate(prompt, opts, config) {
   }
 
   console.log(`Model:  ${model}`);
+  console.log(`Provider: ${provider}`);
   console.log(`Size:   ${size}`);
 }
 
@@ -377,7 +483,7 @@ async function main() {
   if (parsed.command === 'help') {
     console.log([
       'Usage:',
-      '  generate-image.mjs "prompt" [--model=X] [--quality=low|standard|hd] [--size=X] [--count=N] [--output=X]',
+      '  generate-image.mjs "prompt" [--provider=openai|atlas] [--model=X] [--quality=low|standard|hd] [--size=X] [--count=N] [--output=X]',
       '  generate-image.mjs list-models',
       '  generate-image.mjs set-default <model-id>',
       '  generate-image.mjs update',
@@ -394,7 +500,7 @@ async function main() {
   const config = readConfig();
 
   if (parsed.command !== 'update') {
-    checkApiKey();
+    checkApiKey(parsed.provider ?? 'openai');
     await checkLatestVersion(config);
   }
 
@@ -418,7 +524,11 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error(`Error: ${err.message}`);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(err => {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  });
+}
+
+export { ATLAS_DEFAULT_MODEL, atlasGenerate };

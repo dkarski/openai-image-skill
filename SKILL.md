@@ -1,12 +1,12 @@
 ---
 name: openai-image-skill
-description: Use this skill when the user asks to generate, draw, or create an image — in any language.
+description: Use this skill when the user asks to generate, draw, or create an image with OpenAI or Atlas Cloud — in any language.
 version: 0.4.0
 ---
 
 # Generate Image Skill
 
-Generate images from natural language prompts using OpenAI's image API.
+Generate images from natural language prompts using OpenAI's image API or the optional Atlas Cloud provider. OpenAI remains the default.
 
 ## Script location
 
@@ -34,7 +34,7 @@ The user wants to generate, draw, or create an image — in any language.
 Run the script with the Bash tool:
 
 ```bash
-{{INVOKE_CMD}} "PROMPT" [--model=X] [--quality=low|standard|hd] [--size=X] [--count=N] [--output=X]
+{{INVOKE_CMD}} "PROMPT" [--provider=openai|atlas] [--model=X] [--quality=low|standard|hd] [--size=X] [--count=N] [--output=X]
 ```
 
 ### Extracting arguments from the user message
@@ -42,6 +42,7 @@ Run the script with the Bash tool:
 | User says | Map to |
 |-----------|--------|
 | The description of what to draw | `"PROMPT"` (required, always quoted) |
+| "using Atlas Cloud" / "Atlas provider" | `--provider=atlas` |
 | "using dall-e-2" / "model dall-e-3" | `--model=dall-e-2` |
 | "1792x1024" / "landscape" / "square" | `--size=1792x1024` (use exact WxH) |
 | "fast" / "cheap" / "draft" / "low quality" | `--quality=low` |
@@ -73,7 +74,7 @@ After the script exits successfully, tell the user:
 - The **size**
 
 If the script prints an error, show the error to the user and suggest the fix
-(e.g. set `OPENAI_API_KEY`).
+(e.g. set `OPENAI_API_KEY` or `ATLASCLOUD_API_KEY` for the selected provider).
 
 ## Example invocations
 
@@ -81,4 +82,7 @@ If the script prints an error, show the error to the user and suggest the fix
 {{INVOKE_CMD}} "a futuristic city at night"
 {{INVOKE_CMD}} "mountain landscape at sunset" --quality=hd
 {{INVOKE_CMD}} "logo: minimalist fox" --model=dall-e-3 --count=3 --output=logo.png
+{{INVOKE_CMD}} "a watercolor city skyline" --provider=atlas --model=black-forest-labs/flux-schnell
 ```
+
+Atlas Cloud submissions are billable and are never automatically retried. The script submits each requested image once, then polls the returned result URL with bounded GET retries.
